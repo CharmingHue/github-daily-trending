@@ -1,0 +1,36 @@
+name: GitHub 每日热榜自动更新
+
+on:
+  schedule:
+    - cron: "30 2 * * *"   # 10:30 Asia/Shanghai
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency: githubdaily
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 生成当日热榜页面
+        env:
+          # 可选：在仓库 Settings > Secrets 里存 LLM_API_KEY，
+          # 中文详细介绍的质量就能接近手写版；不存则用仓库描述拼简介。
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+        run: python3 scripts/generate_githubdaily.py
+      - name: 提交（Cloudflare Pages 随即自动部署）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add githubdaily/index.html
+          git diff --cached --quiet && echo "无变化，跳过" && exit 0
+          git commit -m "Update GitHub daily trending at /githubdaily ($(TZ=Asia/Shanghai date +%F))"
+          git push
