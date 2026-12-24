@@ -7,7 +7,8 @@ Chinese intros: if LLM_API_KEY is set (repo secret), call an OpenAI-compatible
 endpoint (LLM_BASE_URL / LLM_MODEL overridable); otherwise fall back to a
 templated intro built from the repo description, clearly less detailed.
 """
-import json, os, re, sys, urllib.request
+import html, json, os, re, sys, urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
@@ -72,6 +73,20 @@ def llm_intros(repos):
         return {}
 
 
+def insights(data):
+    """Deterministic sidebar from today's data, so it never goes stale."""
+    labels={"daily":"今日","weekly":"本周","monthly":"本月"}
+    items=[]
+    for period in ("daily","weekly","monthly"):
+        repos=sorted(data[period],key=lambda r:r["gained_n"],reverse=True)[:3]
+        tops="，".join(f"{html.escape(r['repo'])} 新增 {r['gained']} 星" for r in repos)
+        items.append(f"<li><b>{labels[period]}增星前三：</b>{tops}；榜单第 1 名是 {html.escape(data[period][0]['repo'])}。</li>")
+    langs=Counter(r["lang"] for r in data["daily"] if r["lang"]).most_common(3)
+    if langs:
+        items.append("<li><b>今日语言分布：</b>"+"，".join(f"{html.escape(k)} {v} 个" for k,v in langs)+"。</li>")
+    return '<ul class="insight">'+"".join(items)+"</ul>"
+
+
 def main():
     today = datetime.now(CST).strftime("%Y-%m-%d")
     data, seen = {}, {}
@@ -108,6 +123,31 @@ def main():
     page = re.sub(r'<p class="sub">.*?</p>', lambda m: f'<p class="sub">{sub}</p>', page, count=1, flags=re.S)
     page = re.sub(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^<]*?（Asia/Shanghai）",
                   f"{today} {datetime.now(CST).strftime('%H:%M')}（Asia/Shanghai）", page, count=1)
+    sidebar = insights(data)
+    page, n = re.subn(r'<ul class="insight">.*?</ul>', lambda m: sidebar, page, count=1, flags=re.S)
+    if n != 1:
+        print("insight sidebar not found; leaving it unchanged", file=sys.stderr)
+    # Persist favorites in the visitor's browser (localStorage), so they
+    # survive refreshes and the next day's edition. Idempotent: the page is
+    # its own template, so only inject when the markers are absent.
+    if "githubdaily-favs" not in page:
+        page, n = re.subn(
+            r"var favs=\{\}, compare=\[\];",
+            'var favs={};try{favs=JSON.parse(localStorage.getItem("githubdaily-favs")||"{}")}catch(e){} var compare=[];',
+            page, count=1)
+        if n != 1:
+            print("favorites state not found; favorites stay session-only", file=sys.stderr)
+        page, n = re.subn(
+            r"if\(!favs\[repo\]\)delete favs\[repo\];render\(\);",
+            'if(!favs[repo])delete favs[repo];'
+            'try{localStorage.setItem("githubdaily-favs",JSON.stringify(favs))}catch(e){}render();',
+            page, count=1)
+        if n != 1:
+            print("favorites toggle not found; favorites stay session-only", file=sys.stderr)
+    if not intros:
+        page = page.replace("逐个配上中文简介", "简介为仓库原文描述")
+        page = page.replace("中文简介为编辑整理，原文简介保留在仓库详情中（榜单未提供者除外）；",
+                            "未配置大模型密钥时简介为仓库原文描述；")
     open(PAGE, "w", encoding="utf-8").write(page)
     print({k: len(v) for k, v in data.items()}, "llm_intros:", len(intros))
 
